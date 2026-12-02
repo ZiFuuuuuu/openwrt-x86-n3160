@@ -25,7 +25,13 @@ echo "==> 下载源码包（-j$JOBS）"
 make -j"$JOBS" download
 
 echo "==> 开始编译（-j$JOBS），日志: $OWRT/build.log"
-make -j"$JOBS" 2>&1 | tee -a build.log
+if ! make -j"$JOBS" 2>&1 | tee -a build.log; then
+	# OpenWrt 的 -j 输出里经常看不到具体包的报错，失败后用 -j1 V=s 复现第一个错误
+	echo
+	echo "==> 编译失败，用 -j1 V=s 复现第一个错误（末尾 150 行）"
+	make -j1 V=s 2>&1 | tail -150 | tee -a build.log
+	exit 1
+fi
 
 echo
 echo "==> 生成的固件："

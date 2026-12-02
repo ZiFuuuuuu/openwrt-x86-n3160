@@ -1,0 +1,16 @@
+diff --git a/package/libs/libnftnl/Makefile b/package/libs/libnftnl/Makefile
+index dd0de5c..f1916dd 100644
+--- a/package/libs/libnftnl/Makefile
++++ b/package/libs/libnftnl/Makefile
+@@ -21,6 +21,11 @@ PKG_LICENSE:=GPL-2.0-or-later
+ PKG_LICENSE_FILES:=COPYING
+ 
+ PKG_INSTALL:=1
++
++# MiMo: fullcone 补丁只改 src/Makefile.am，必须重新生成 Makefile.in 才会把
++# src/expr/fullcone.c 编进去；依赖 make 的 mtime 判断在不同环境结果不一致，
++# 这里显式要求 autoreconf。
++PKG_FIXUP:=autoreconf
+ PKG_BUILD_PARALLEL:=1
+ PKG_BUILD_FLAGS:=lto
+ 
