@@ -18,7 +18,8 @@ log() { printf '\033[32m[DIY]\033[0m %s\n' "$*"; }
 log "生成 feeds.conf（官方 feed 用该版本自带的钉版，额外 feed 跟随上游最新）"
 cp "$OWRT/feeds.conf.default" "$OWRT/feeds.conf"
 printf '\n' >> "$OWRT/feeds.conf"
-cat "$REPO_DIR/diy/feeds-extra.conf" >> "$OWRT/feeds.conf"
+# scripts/feeds 用 s/#.+$// 去注释，单独一个 "#" 会被判语法错误，这里顺手过滤掉
+grep -v '^#$' "$REPO_DIR/diy/feeds-extra.conf" >> "$OWRT/feeds.conf"
 
 log "更新 feeds（首次较慢）"
 cd "$OWRT"
