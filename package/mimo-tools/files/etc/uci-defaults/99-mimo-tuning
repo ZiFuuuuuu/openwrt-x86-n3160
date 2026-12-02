@@ -1,0 +1,41 @@
+#!/bin/sh
+#
+# 首次启动：转发性能与常用服务默认值
+#
+
+# ---- 防火墙：软件流量卸载（N3160 跑满 2.5G 的关键） ----
+if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+	uci -q set firewall.@defaults[0].flow_offloading='1'
+	uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+fi
+
+# ---- FullCone-NAT：内核模块存在才启用 ----
+# firewall4 内置 nft_try_fullcone() 自检，nft 不支持 fullcone 语句时会自动关闭该项
+if ls /lib/modules/*/nft_fullcone.ko >/dev/null 2>&1; then
+	uci -q set firewall.@defaults[0].fullcone='1'
+	uci -q set firewall.@defaults[0].fullcone6='0'
+fi
+
+uci -q commit firewall
+
+# ---- LuCI 使用 footstrap 主题 ----
+if [ -d /www/luci-static/footstrap ]; then
+	uci -q set luci.main.mediaurlbase='/luci-static/footstrap'
+	uci -q commit luci
+fi
+
+# ---- irqbalance：把网卡中断分散到 4 个核心 ----
+[ -x /etc/init.d/irqbalance ] && /etc/init.d/irqbalance enable >/dev/null 2>&1
+
+# ---- 其它常驻服务 ----
+[ -x /etc/init.d/ttyd ] && /etc/init.d/ttyd enable >/dev/null 2>&1
+
+# 内网测速服务端（默认 http://<路由器IP>:8989）
+# 该服务默认 option enabled '0'，需要同时打开配置开关
+if [ -x /etc/init.d/librespeed-go ]; then
+	uci -q set librespeed-go.config.enabled='1'
+	uci -q commit librespeed-go
+	/etc/init.d/librespeed-go enable >/dev/null 2>&1
+fi
+
+exit 0

@@ -1,0 +1,86 @@
+#!/bin/sh
+#
+# 首次启动：固定网口分配，与 iStoreOS 的端口顺序保持一致
+#   eth0        -> WAN
+#   eth1 ~ ethN -> LAN（网桥 br-lan，192.168.1.1）
+#
+
+[ -f /etc/config/network ] || exit 0
+
+eths=$(ls /sys/class/net 2>/dev/null | grep -E '^eth[0-9]+$' | sort)
+count=$(echo "$eths" | grep -c .)
+[ "$count" -ge 1 ] || exit 0
+
+wan_dev=$(echo "$eths" | head -n 1)
+lan_devs=$(echo "$eths" | tail -n +2)
+
+# 移除旧的 br-lan 定义（索引会前移，所以命中时不递增）
+idx=0
+while uci -q get "network.@device[$idx]" >/dev/null 2>&1; do
+	if [ "$(uci -q get "network.@device[$idx].name")" = "br-lan" ]; then
+		uci -q delete "network.@device[$idx]"
+	else
+		idx=$((idx + 1))
+	fi
+done
+
+if [ "$count" -ge 2 ]; then
+	uci -q batch <<EOF
+set network.lan='interface'
+set network.lan.device='br-lan'
+set network.lan.proto='static'
+set network.lan.ipaddr='192.168.1.1'
+set network.lan.netmask='255.255.255.0'
+set network.lan.ip6assign='60'
+delete network.lan.ifname
+EOF
+	uci -q add network device >/dev/null
+	uci -q batch <<EOF
+set network.@device[-1].name='br-lan'
+set network.@device[-1].type='bridge'
+EOF
+	for d in $lan_devs; do
+		uci -q add_list network.@device[-1].ports="$d"
+	done
+
+	uci -q batch <<EOF
+set network.wan='interface'
+set network.wan.device='$wan_dev'
+set network.wan.proto='dhcp'
+delete network.wan.ifname
+set network.wan6='interface'
+set network.wan6.device='$wan_dev'
+set network.wan6.proto='dhcpv6'
+delete network.wan6.ifname
+EOF
+else
+	# 只有一个网口：作为 LAN
+	uci -q batch <<EOF
+set network.lan='interface'
+set network.lan.device='$wan_dev'
+set network.lan.proto='static'
+set network.lan.ipaddr='192.168.1.1'
+set network.lan.netmask='255.255.255.0'
+delete network.lan.ifname
+EOF
+	uci -q delete network.wan >/dev/null 2>&1
+fi
+
+# 确保 LAN 的 DHCP 服务存在
+if ! uci -q get dhcp.lan >/dev/null 2>&1; then
+	uci -q batch <<EOF
+set dhcp.lan='dhcp'
+set dhcp.lan.interface='lan'
+set dhcp.lan.start='100'
+set dhcp.lan.limit='150'
+set dhcp.lan.leasetime='12h'
+set dhcp.lan.dhcpv4='server'
+set dhcp.lan.dhcpv6='server'
+set dhcp.lan.ra='server'
+EOF
+fi
+
+uci -q commit network
+uci -q commit dhcp
+
+exit 0

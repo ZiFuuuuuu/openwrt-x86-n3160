@@ -1,0 +1,12 @@
+# 忽略项：源码树、编译产物、日志、工作脚本
+openwrt/
+build.log
+dist/
+*.img
+*.img.gz
+*.bin
+*.manifest
+
+# 本地开发用（不随仓库发布）
+scripts/
+.mimocode/

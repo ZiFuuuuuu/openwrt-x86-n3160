@@ -1,0 +1,362 @@
+#!/bin/sh
+#
+# install-to-disk —— 把 OpenWrt 固件镜像写入内置硬盘
+#
+# 典型用法（先用 U 盘启动本固件，再执行）：
+#   quickstart                                  # 交互式菜单
+#   install-to-disk                             # 同上
+#   install-to-disk -i /tmp/fw.img.gz           # 指定本地镜像
+#   install-to-disk -i https://.../fw.img.gz    # 指定下载地址
+#   install-to-disk -i /tmp/fw.img.gz -d /dev/sda -y
+#
+# 说明：
+#   * 目标盘上原有的所有分区与数据都会被覆盖，请先备份。
+#   * 镜像自带的 Grub/UEFI 引导会一并写入，无需手动分区。
+#   * 默认会把根分区扩展到整块硬盘（--no-expand 可关闭）。
+#
+
+set -u
+
+PROG=$(basename "$0")
+IMAGE=""
+TARGET=""
+ASSUME_YES=0
+DO_EXPAND=1
+LIST_ONLY=0
+
+info() { printf '\033[32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m警告:\033[0m %s\n' "$*"; }
+die()  { printf '\033[31m错误:\033[0m %s\n' "$*" >&2; exit 1; }
+
+usage() {
+	cat <<EOF
+用法: $PROG [-i 镜像] [-d 目标盘] [-y] [-n] [-l]
+
+  -i, --image PATH|URL   固件镜像（.img 或 .img.gz，本地路径或 http(s) 地址）
+  -d, --device DEV       目标磁盘，例如 /dev/sda
+  -y, --yes              跳过确认（危险，脚本化时使用）
+  -n, --no-expand        写入后不扩展根分区
+  -l, --list             只列出磁盘与可用镜像
+  -h, --help             显示本帮助
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-i|--image)    IMAGE="${2:-}"; shift 2 ;;
+		-d|--device)   TARGET="${2:-}"; shift 2 ;;
+		-y|--yes)      ASSUME_YES=1; shift ;;
+		-n|--no-expand) DO_EXPAND=0; shift ;;
+		-l|--list)     LIST_ONLY=1; shift ;;
+		-h|--help)     usage; exit 0 ;;
+		*)             die "未知参数: $1（用 -h 查看帮助）" ;;
+	esac
+done
+
+# ---------------------------------------------------------------- 基础工具
+
+part_of_disk() {
+	case "$1" in
+		nvme*|mmcblk*) echo "${1}p$2" ;;
+		*)             echo "$1$2" ;;
+	esac
+}
+
+disk_of_part() {
+	case "$1" in
+		nvme*|mmcblk*) echo "$1" | sed 's/p[0-9]*$//' ;;
+		*)             echo "$1" | sed 's/[0-9]*$//' ;;
+	esac
+}
+
+# 当前系统所在磁盘（必须保护，绝不能作为写入目标）
+boot_disks() {
+	for mnt in / /rom /overlay /boot; do
+		dev=$(df -P "$mnt" 2>/dev/null | awk 'NR==2 {print $1}')
+		[ -n "$dev" ] || continue
+		case "$dev" in
+			/dev/*) disk_of_part "$(basename "$dev")" ;;
+		esac
+	done | sort -u
+}
+
+is_boot_disk() {
+	target="$1"
+	for d in $(boot_disks); do
+		[ "$d" = "$target" ] && return 0
+	done
+	# 兜底：用 /sys 路径比对
+	rootdev=$(df -P / 2>/dev/null | awk 'NR==2 {print $1}')
+	if [ -n "$rootdev" ] && [ -b "$rootdev" ]; then
+		rd=$(disk_of_part "$(basename "$rootdev")")
+		[ "$rd" = "$target" ] && return 0
+	fi
+	return 1
+}
+
+disk_model() {
+	cat "/sys/block/$1/device/model" 2>/dev/null | sed 's/[[:space:]]*$//'
+}
+
+disk_size_bytes() {
+	sectors=$(cat "/sys/block/$1/size" 2>/dev/null) || return 1
+	echo $((sectors * 512))
+}
+
+human_gb() {
+	awk -v b="$1" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'
+}
+
+# 列出可选磁盘：name<空格>bytes<空格>model
+candidate_disks() {
+	for d in /sys/block/*; do
+		name=$(basename "$d")
+		case "$name" in
+			loop*|ram*|zram*|sr*|dm-*|md*|fd*) continue ;;
+		esac
+		bytes=$(disk_size_bytes "$name") || continue
+		[ "$bytes" -gt 0 ] || continue
+		printf '%s %s %s\n' "$name" "$bytes" "$(disk_model "$name")"
+	done
+}
+
+# 在所有已挂载的文件系统里找固件镜像
+find_images() {
+	for dir in / /mnt/* /tmp /root; do
+		[ -d "$dir" ] || continue
+		for f in "$dir"/*.img.gz "$dir"/*.img; do
+			[ -f "$f" ] && echo "$f"
+		done
+	done | sort -u
+}
+
+mounted_parts() {
+	awk 'NR>1 {print $1}' /proc/mounts 2>/dev/null | grep '^/dev/' | sort -u
+}
+
+# ---------------------------------------------------------------- 展示
+
+show_disks() {
+	boot="$(boot_disks)"
+	printf '%-8s %-12s %-24s %s\n' "设备" "容量" "型号" "备注"
+	for line in $(candidate_disks | tr ' ' '|'); do
+		name=$(echo "$line" | cut -d'|' -f1)
+		bytes=$(echo "$line" | cut -d'|' -f2)
+		model=$(echo "$line" | cut -d'|' -f3- | tr '|' ' ')
+		note=""
+		case " $boot " in
+			*" $name "*) note="当前启动盘（不可写入）" ;;
+		esac
+		printf '%-8s %-12s %-24s %s\n' "/dev/$name" "$(human_gb "$bytes")" "$model" "$note"
+	done
+}
+
+show_images() {
+	imgs=$(find_images)
+	if [ -z "$imgs" ]; then
+		echo "（未在本机挂载的目录里找到 .img / .img.gz 镜像）"
+	else
+		echo "$imgs" | while read -r f; do
+			printf '  %s (%s)\n' "$f" "$(human_gb "$(wc -c < "$f")")"
+		done
+	fi
+}
+
+# ---------------------------------------------------------------- 写入
+
+check_image() {
+	img="$1"
+	[ -f "$img" ] || die "找不到镜像文件: $img"
+	[ -s "$img" ] || die "镜像文件是空的: $img"
+
+	magic=$(dd if="$img" bs=1 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+	case "$magic" in
+		1f8b) DECOMP="gzip -dc" ;;   # .img.gz
+		*)    DECOMP="" ;;           # 未压缩 .img
+	esac
+
+	if [ -z "$DECOMP" ]; then
+		# 未压缩镜像应当以 MBR/GPT 引导扇区开头（0x55AA 结尾）
+		sig=$(dd if="$img" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+		[ "$sig" = "55aa" ] || warn "镜像首扇区没有 0x55AA 引导签名，可能不是可引导镜像"
+	fi
+}
+
+write_image() {
+	img="$1"
+	disk="$2"
+
+	case "$img" in
+		http://*|https://*)
+			url="$img"
+			base=$(echo "$url" | sed 's|.*/||')
+			img="/tmp/$base"
+			info "正在下载固件到 /tmp（占用内存盘）…"
+			if command -v curl >/dev/null 2>&1; then
+				curl -L --fail --connect-timeout 20 -o "$img" "$url" || die "下载失败，请检查网络或改用本地文件"
+			else
+				wget -O "$img" "$url" || die "下载失败，请检查网络或改用本地文件"
+			fi
+			;;
+	esac
+
+	check_image "$img"
+
+	info "开始写入 $disk （约 1~4 分钟，请勿断电/拔盘）"
+	printf '   进度'
+	if [ -n "$DECOMP" ]; then
+		$DECOMP "$img" | dd of="$disk" bs=4M conv=fsync 2>/dev/null &
+	else
+		dd if="$img" of="$disk" bs=4M conv=fsync 2>/dev/null &
+	fi
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		printf '.'
+		sleep 3
+	done
+	wait "$pid"
+	rc=$?
+	printf '\n'
+	[ "$rc" -eq 0 ] || die "写入失败（dd 返回 $rc）"
+
+	sync
+	info "刷新分区表"
+	partx -d "$disk" >/dev/null 2>&1
+	partx -a "$disk" >/dev/null 2>&1
+	sleep 1
+
+	p1=$(part_of_disk "$(basename "$disk")" 1)
+	[ -b "/dev/$p1" ] || die "写入后找不到分区 /dev/$p1，镜像可能已损坏"
+	info "写入完成，引导分区: /dev/$p1"
+}
+
+do_expand() {
+	disk="$1"
+	p2=$(part_of_disk "$(basename "$disk")" 2)
+	sectors_total=$(cat "/sys/block/$(basename "$disk")/size" 2>/dev/null) || return 1
+
+	info "把根分区扩展到整块硬盘"
+	partx -d "$disk" >/dev/null 2>&1
+	# script 模式下 parted 会自动修复备份 GPT 的位置
+	parted -s "$disk" unit s print >/dev/null 2>&1
+	if ! parted -s "$disk" unit s resizepart 2 100% >/dev/null 2>&1; then
+		warn "扩展分区失败，可稍后手动执行：parted -s $disk unit s resizepart 2 100%"
+		return 1
+	fi
+	partx -a "$disk" >/dev/null 2>&1
+	sleep 1
+	[ -b "/dev/$p2" ] || { warn "找不到 /dev/$p2"; return 1; }
+
+	e2fsck -fy "/dev/$p2" >/dev/null 2>&1
+	if resize2fs "/dev/$p2" >/dev/null 2>&1; then
+		info "根分区已扩展（/dev/$p2）"
+	else
+		warn "resize2fs 失败，可稍后手动执行：resize2fs /dev/$p2"
+		return 1
+	fi
+}
+
+# ---------------------------------------------------------------- 交互
+
+pick_disk() {
+	echo
+	echo "可用磁盘："
+	show_disks
+	echo
+	printf '请输入要写入的目标磁盘（如 sda），留空取消: '
+	read -r ans
+	[ -n "$ans" ] || return 1
+	ans=$(echo "$ans" | sed 's|^/dev/||')
+	[ -b "/dev/$ans" ] || { warn "没有这个磁盘: /dev/$ans"; return 1; }
+	TARGET="/dev/$ans"
+}
+
+pick_image() {
+	echo
+	echo "本机找到的镜像："
+	show_images
+	echo
+	printf '请输入镜像的本地路径或下载地址，留空取消: '
+	read -r ans
+	[ -n "$ans" ] || return 1
+	IMAGE="$ans"
+}
+
+confirm_write() {
+	disk="$1"
+	size=$(disk_size_bytes "$(basename "$disk")")
+	echo
+	echo "=============================================="
+	echo " 即将把固件写入: $disk ($(human_gb "$size"))"
+	echo " 该磁盘上的原有数据和系统将全部被清除！"
+	if is_boot_disk "$(basename "$disk")"; then
+		die "拒绝执行：$disk 是当前系统所在的磁盘"
+	fi
+	echo "=============================================="
+	[ "$ASSUME_YES" -eq 1 ] && return 0
+	printf '确认请输入大写 YES 后回车: '
+	read -r ans
+	[ "$ans" = "YES" ] || { echo "已取消。"; exit 1; }
+}
+
+check_target_mounted() {
+	disk="$1"
+	base=$(basename "$disk")
+	for mp in $(mounted_parts); do
+		case "$mp" in
+			"/dev/$base"|"/dev/$base"[0-9]*|"/dev/$base"p[0-9]*)
+				die "$disk 上的 $mp 仍处于挂载状态，请先卸载：umount $mp"
+				;;
+		esac
+	done
+}
+
+# ---------------------------------------------------------------- 主流程
+
+if [ "$LIST_ONLY" -eq 1 ]; then
+	echo "=== 磁盘 ==="
+	show_disks
+	echo
+	echo "=== 镜像 ==="
+	show_images
+	exit 0
+fi
+
+if [ -z "$IMAGE" ] || [ -z "$TARGET" ]; then
+	cat <<EOF
+
+==============================================
+  MiMo 固件 —— 安装到内置硬盘
+==============================================
+ 当前系统运行在: /dev/$(df -P / 2>/dev/null | awk 'NR==2 {print $1}' | sed 's|/dev/||')
+ 请确认已用 U 盘启动本系统，再安装到内置硬盘。
+
+EOF
+	[ -z "$TARGET" ] && { pick_disk || { echo "已取消。"; exit 1; }; }
+	[ -z "$IMAGE" ]  && { pick_image || { echo "已取消。"; exit 1; }; }
+fi
+
+# 归一化目标设备
+case "$TARGET" in
+	/dev/*) ;;
+	*) TARGET="/dev/$TARGET" ;;
+esac
+[ -b "$TARGET" ] || die "目标不是块设备: $TARGET"
+
+confirm_write "$TARGET"
+check_target_mounted "$TARGET"
+
+write_image "$IMAGE" "$TARGET"
+
+if [ "$DO_EXPAND" -eq 1 ]; then
+	do_expand "$TARGET"
+fi
+
+sync
+echo
+info "全部完成。"
+echo "   取出 U 盘 / 修改启动顺序后重启，即可从内置硬盘启动。"
+printf '   现在重启吗？输入 reboot 回车立即重启，其它任意键退出: '
+read -r ans
+[ "$ans" = "reboot" ] && reboot
+exit 0

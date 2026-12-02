@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# expand-rootfs —— 把根分区扩展到整块硬盘的剩余空间
+#
+# 用法:
+#   expand-rootfs            # 自动识别当前根分区所在磁盘
+#   expand-rootfs /dev/sda   # 指定磁盘
+#
+# 适用场景：固件镜像的分区表只有 16MiB 引导分区 + 固定大小的根分区，
+# 刷到 32G 硬盘后剩余空间未被使用，执行本脚本即可全部纳入根分区。
+#
+
+set -u
+
+die()  { printf '\033[31m错误:\033[0m %s\n' "$*" >&2; exit 1; }
+info() { printf '\033[32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m警告:\033[0m %s\n' "$*"; }
+
+DISK="${1:-}"
+
+if [ -z "$DISK" ]; then
+	rootdev=$(df -P / 2>/dev/null | awk 'NR==2 {print $1}')
+	[ -n "$rootdev" ] || die "无法确定根设备"
+	[ -b "$rootdev" ] || die "根设备 $rootdev 不是块设备（可能是 overlay/tmpfs 模式）"
+	part=$(basename "$rootdev")
+	case "$part" in
+		nvme*|mmcblk*) DISK="/dev/$(echo "$part" | sed 's/p[0-9]*$//')" ;;
+		*)             DISK="/dev/$(echo "$part" | sed 's/[0-9]*$//')" ;;
+	esac
+fi
+
+[ -b "$DISK" ] || die "不是块设备: $DISK"
+
+base=$(basename "$DISK")
+case "$base" in
+	nvme*|mmcblk*) PART="${DISK}p2" ;;
+	*)             PART="${DISK}2" ;;
+esac
+
+[ -b "$PART" ] || die "找不到根分区 $PART（本工具只支持“引导分区1 + 根分区2”的布局）"
+
+info "磁盘: $DISK  根分区: $PART"
+partx -d "$DISK" >/dev/null 2>&1
+parted -s "$DISK" unit s print >/dev/null 2>&1
+if ! parted -s "$DISK" unit s resizepart 2 100% >/dev/null 2>&1; then
+	die "扩展分区失败，请手动执行: parted -s $DISK unit s resizepart 2 100%"
+fi
+partx -a "$DISK" >/dev/null 2>&1
+sleep 1
+
+info "检查并扩展文件系统"
+e2fsck -fy "$PART" >/dev/null 2>&1
+resize2fs "$PART" || die "resize2fs 失败"
+
+sync
+(df -h / | tail -1)
+info "完成"

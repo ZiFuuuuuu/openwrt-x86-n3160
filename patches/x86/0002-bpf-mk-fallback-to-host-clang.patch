@@ -1,0 +1,17 @@
+diff --git a/include/bpf.mk b/include/bpf.mk
+index b9c8034..895cd77 100644
+--- a/include/bpf.mk
++++ b/include/bpf.mk
+@@ -2,6 +2,12 @@ BPF_DEPENDS := @HAS_BPF_TOOLCHAIN +@NEED_BPF_TOOLCHAIN
+ 
+ CLANG_MIN_VER:=12
+ 
++# MiMo: BPF_TOOLCHAIN 选择项在非 DEVEL 构建里不可见，若三者都未启用则回退到宿主
++# clang/llvm（要求 clang >= $(CLANG_MIN_VER)），否则 eBPF 包（dae/daed）无法编译。
++ifeq ($(CONFIG_USE_LLVM_HOST)$(CONFIG_USE_LLVM_PREBUILT)$(CONFIG_USE_LLVM_BUILD),)
++  CONFIG_USE_LLVM_HOST:=y
++endif
++
+ ifneq ($(CONFIG_USE_LLVM_HOST),)
+   find-llvm-tool=$(firstword $(shell PATH='$(BPF_PATH)' command -v $(1) || echo '$(firstword $(1))-not-found'))
+ 
