@@ -30,6 +30,18 @@ fi
 # ---- 其它常驻服务 ----
 [ -x /etc/init.d/ttyd ] && /etc/init.d/ttyd enable >/dev/null 2>&1
 
+# ---- mwan3：默认不启动 ----
+# mwan3 自带配置只跟踪 IPv4 的 wan（wan6 的 enabled 是 0），启动后会给 LAN 插一条
+#   ip -6 rule add pref 4200000000 from <LAN前缀> iif br-lan unreachable
+# 的兜底规则，导致所有 IPv6 客户端「有地址但完全出不去」。单/双 WAN 才需要它，
+# 因此默认关闭；需要多 WAN 时在 LuCI 里打开，并务必同时启用 wan6 的跟踪。
+if [ -x /etc/init.d/mwan3 ]; then
+	uci -q set mwan3.wan6.enabled='1'
+	uci -q commit mwan3
+	/etc/init.d/mwan3 disable >/dev/null 2>&1
+	/etc/init.d/mwan3 stop >/dev/null 2>&1
+fi
+
 # 内网测速服务端（默认 http://<路由器IP>:8989）
 # 该服务默认 option enabled '0'，需要同时打开配置开关
 if [ -x /etc/init.d/librespeed-go ]; then

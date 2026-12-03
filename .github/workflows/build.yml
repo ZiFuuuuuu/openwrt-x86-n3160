@@ -158,6 +158,11 @@ jobs:
         run: |
           set -euo pipefail
           tag="${{ needs.resolve.outputs.tag }}"
-          gh release create "$tag" dist/* \
-            --title "OpenWrt ${{ needs.resolve.outputs.version }} for x86-64 (MiMo)" \
-            --notes-file release-body.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # 强制重编同一版本时，覆盖已有资产而不是报"已存在"
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* \
+              --title "OpenWrt ${{ needs.resolve.outputs.version }} for x86-64 (MiMo)" \
+              --notes-file release-body.md
+          fi

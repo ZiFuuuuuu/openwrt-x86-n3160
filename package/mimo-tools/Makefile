@@ -10,7 +10,9 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mimo-tools
 PKG_VERSION:=1.0
-PKG_RELEASE:=1
+# 注意：改动 files/ 下的任何内容后，PKG_RELEASE 必须 +1，
+# 否则 package/install 会因为版本号未变而跳过、镜像里还是旧文件。
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0
 PKG_MAINTAINER:=mimo
 
