@@ -324,6 +324,14 @@ find: The relative path 'MiMo/office-cli/bin' is included in the PATH environmen
 **能不能保留配置升级？**
 可以，但跨大版本或改动分区后不保证。日常升级建议"不保留配置"重刷，然后把 `/etc/config` 备份恢复。
 
+**保留配置升级后，改过的 LAN IP / PPPoE 被改回默认了？**
+
+`mimo-tools 1.0-r3` 之前的问题：「保留配置」升级时 `/etc/config` 会从备份恢复，但镜像里新带的
+`/etc/uci-defaults/` 脚本仍会在首次启动执行一次。旧版 `98-mimo-network` 是无条件写
+`lan=192.168.1.1`、`wan=dhcp`，于是刚恢复回来的配置又被它覆盖了。
+r3 起改为**只在接口不存在时创建**（`lan` 与 `wan` 都已存在就直接退出），升级不会动已有配置。
+同理 `99-mimo-tuning` 也不再覆盖你已经改过的 `flow_offloading` / `fullcone` / 主题设置。
+
 **温度显示不出来？**
 Braswell 没有 coretemp，温度来自 ACPI 热区。`cat /sys/class/thermal/thermal_zone0/temp` 有值即正常（除 1000 为摄氏度）。
 
