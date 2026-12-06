@@ -3,7 +3,7 @@ name: Build OpenWrt x86-64 Firmware
 # 触发方式：
 #   1. push 到 main
 #   2. 手动触发（可留空自动取最新稳定版）
-#   3. 每天定时检查，发现新的 OpenWrt 稳定版才编译（已发布过则跳过）
+#   3. 每周定时检查，发现新的 OpenWrt 稳定版才编译（已发布过则跳过）
 on:
   push:
     branches: [main]
@@ -19,7 +19,7 @@ on:
         required: false
         default: 'false'
   schedule:
-    - cron: '23 19 * * *'
+    - cron: '23 19 * * 0'
 
 permissions:
   contents: write
